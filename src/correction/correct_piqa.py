@@ -1,0 +1,431 @@
+"""
+Translate the PIQA dataset from English to another language using a Hugging Face model.
+
+Author: Simone Conia
+
+Arguments:
+    --model_name: The name of the model to load as displayed on the Hugging Face model hub.
+    --device_map: The device to use for the model.
+    --source_language: The source language of the dataset.
+    --target_language: The target language to translate the dataset to.
+    --dataset_path: The path to the dataset to load.
+    --output_path: The path to save the translated dataset to.
+    --batch_size: The batch size to use for translation.
+    --max_new_tokens: The maximum number of new tokens to generate.
+    --beam_size: The number of beams to use for beam search.
+    --length_penalty: The length penalty to use for beam search.
+    --num_return_sequences: The number of sequences to return for each input.
+    --do_sample: Whether to use sampling for generation.
+    --early_stopping: Whether to use early stopping for generation.
+    --keep_tmp_files: Whether to keep temporary files with all the translations.
+    --limit_samples: The number of samples to limit the dataset to.
+
+Example usage:
+    python src/translation/correct_piqa.py \
+        --source_language English \
+        --target_language Italian \
+        --dataset_path data/translations/it/piqa.train.json \
+        --output_path data/translations/it/piqa.train.corrected.json \
+        --model_name Unbabel/TowerInstruct-7B-v0.2 \
+        --device_map "cuda:0" \
+        --batch_size 4 \
+        --max_new_tokens 1024 \
+        --beam_size 3 \
+        --length_penalty 2.5 \
+        --num_return_sequences 1
+"""
+
+import argparse
+import copy
+import json
+import regex as re
+import tqdm
+
+import datasets
+import torch
+from loguru import logger
+from transformers import pipeline
+from transformers.pipelines.pt_utils import KeyDataset
+
+from src.correction.utils.piqa import PROMPTS, REGEXES
+
+
+def load_model(
+    model_name: str,
+    torch_dtype: torch.dtype = torch.bfloat16,
+    device_map: str = "auto",
+):
+    """
+    Load a model from the Hugging Face model hub and return a pipeline object.
+        :param model_name: The name of the model to load.
+        :param torch_dtype: The torch data type to use for the model.
+        :param device_map: The device to use for the model.
+        :return: A pipeline object for the model.
+    """
+    pipe = pipeline(
+        "text-generation",
+        model=model_name,
+        torch_dtype=torch_dtype,
+        device_map=device_map,
+    )
+    pipe.tokenizer.padding_side = "left"
+    return pipe
+
+
+def load_dataset(dataset_path: str):
+    """
+    Load a local JSONL dataset using the Hugging Face datasets library.
+        :param dataset_path: Path to the dataset file.
+    """
+    dataset = datasets.load_dataset("json", data_files=dataset_path)["train"]
+    return dataset
+
+
+def build_prompt(
+    sample: dict,
+    source_language: str = "English",
+    target_language: str = "Italian",
+    apply_chat_template_fn=None,
+):
+    """
+    Process a sample from the dataset.
+        :param sample: The sample to process.
+        :param source_language: The source language of the dataset.
+        :param target_language: The target language to translate the dataset to.
+        :param apply_chat_template_fn: The function to apply a chat template to the sample.
+    """
+    # Create a prompt for the translation correction task.
+    # Given a source language, target language, input text and translation, the model should generate a correct the translation if needed.
+    category = sample["category"]
+    input_text = sample["input_text"]
+    input_text_translation = sample["input_text_translation"]
+    choices = sample["choices"]
+    formatted_choices = "\n".join([f" * {choice}" for choice in choices])
+    choice_translations = sample["choice_translations"]
+    formatted_choice_translations = "\n".join(
+        [f" * {choice_translation}" for choice_translation in choice_translations]
+    )
+
+    messages = copy.deepcopy(PROMPTS[target_language][category])
+    messages[0]["content"] = messages[0]["content"].format(
+        source_language=source_language,
+        target_language=target_language,
+    )
+    messages[2]["content"] = messages[2]["content"].format(
+        source_language=source_language,
+        target_language=target_language,
+        input_text=input_text,
+        input_text_translation=input_text_translation,
+        choices=formatted_choices,
+        choice_translations=formatted_choice_translations,
+    )
+
+    # Apply a chat template to the prompt.
+    model_inputs = apply_chat_template_fn(
+        messages,
+        tokenize=False,
+        add_generation_prompt=True,
+    )
+
+    return {
+        "model_inputs": model_inputs,
+    }
+
+
+def postprocess_translation(translation: str, target_language: str, category: str):
+    """
+    Post-process a translation generated by the model.
+        :param translation: The translation to post-process.
+        :param target_language: The target language of the translation.
+        :param category: The category of the translation.
+        :return: The post-processed translation.
+    """
+    translation = translation.strip()
+
+    if translation.startswith('"'):
+        translation = translation[1:].strip()
+    if translation.endswith('"'):
+        translation = translation[:-1].strip()
+
+    regex = REGEXES[target_language][category]
+    question = ""
+    answers = []
+
+    if category in ["question", "text_completion", "topic", "property", "unknown"]:
+        result = re.search(regex, translation)
+        if result:
+            question = result.group(1).strip()
+            answers = result.group(2).split("\n")
+        else:
+            logger.warning(f"Could not parse {category}: {translation}")
+
+    else:
+        logger.warning(f"Unknown category: {category}")
+
+    # Remove the * prefix from the answers using a regex. Example: "* answer 1" -> "answer 1"
+    answers = [re.sub(r"^ ?\* ?", "", answer).strip() for answer in answers]
+    return question, answers
+
+
+def correct_dataset(
+    pipe: pipeline,
+    dataset: datasets.Dataset,
+    source_language: str,
+    target_language: str,
+    output_path: str,
+    batch_size: int = 1,
+    max_new_tokens: int = 1024,
+    beam_size: int = 3,
+    length_penalty: float = 2.5,
+    num_return_sequences: int = 1,
+    do_sample: bool = False,
+    early_stopping: bool = False,
+):
+    """
+    Correct the translations in a dataset from a source language to a target language.
+        :param pipe: The pipeline object to use for post-translation correction.
+        :param dataset: The dataset to translate.
+        :param source_language: The source language of the dataset.
+        :param target_language: The target language to translate the dataset to.
+        :param output_path: The path to save the translated dataset to.
+        :param batch_size: The batch size to use for translation.
+        :param max_new_tokens: The maximum number of new tokens to generate.
+        :param beam_size: The number of beams to use for beam search.
+        :param length_penalty: The length penalty to use for beam search.
+        :param num_return_sequences: The number of sequences to return for each input.
+        :param do_sample: Whether to use sampling for generation.
+        :param early_stopping: Whether to use early stopping for generation.
+    """
+
+    # Add a column to the dataset which contains the length of the input text.
+    dataset = dataset.map(
+        lambda sample: {
+            **sample,
+            "text_length": len(sample["input_text"])
+            + sum(len(c) for c in sample["choices"])
+            + len(sample["input_text_translation"])
+            + sum(len(c) for c in sample["choice_translations"]),
+        },
+    )
+
+    # Sort the dataset by the length of the input text from longest to shortest.
+    dataset = dataset.sort("text_length", reverse=True)
+
+    # Clean and preprocess the dataset.
+    preprocessed_dataset = dataset.map(
+        build_prompt,
+        fn_kwargs={
+            "source_language": source_language,
+            "target_language": target_language,
+            "apply_chat_template_fn": pipe.tokenizer.apply_chat_template,
+        },
+    )
+
+    # Set the dataset to be a KeyDataset.
+    model_inputs = KeyDataset(preprocessed_dataset, key="model_inputs")
+
+    # Create an iterator to generate translations.
+    dataloader = pipe(
+        model_inputs,
+        batch_size=batch_size,
+        max_new_tokens=max_new_tokens,
+        do_sample=do_sample,
+        early_stopping=early_stopping,
+        num_return_sequences=num_return_sequences,
+        num_beams=beam_size,
+        length_penalty=length_penalty,
+    )
+
+    # Translate the dataset.
+    with open(output_path, "wb") as f_out:
+        data_index = 0
+
+        for outputs in tqdm.tqdm(
+            dataloader,
+            desc="Translating dataset",
+            total=len(preprocessed_dataset),
+        ):
+            for output in outputs:
+                # Get the original sample from the dataset.
+                sample = preprocessed_dataset[data_index]
+
+                # Only keep the text generated by the model after the <|im_start|>assistant token.
+                separator = "<|im_start|>assistant\n"
+                generated_text = output["generated_text"].split(separator)[-1]
+
+                # Remove the <|im_end|> token from the generated text.
+                generated_text = generated_text.replace("<|im_end|>", "").strip()
+
+                # Post-process the generated text.
+                translated_input_text, translated_choices = postprocess_translation(
+                    generated_text, target_language, sample["category"]
+                )
+
+                # If the translation is empty, keep the original translation.
+                if not translated_input_text or not translated_choices:
+                    logger.warning(
+                        f"Could not post-process translation for sample {data_index}. Keeping the original translation."
+                    )
+                    translated_input_text = sample["input_text_translation"]
+                    translated_choices = sample["choice_translations"]
+
+                # If the number of choices does not match, keep the original choice translations.
+                if len(translated_choices) != len(sample["choices"]):
+                    logger.warning(
+                        f"Number of choices does not match for sample {data_index}. Keeping the original choice translations."
+                    )
+                    translated_choices = sample["choice_translations"]
+
+                # If the corrected translation is too short, keep the original translation.
+                if len(translated_input_text) < 0.5 * len(
+                    sample["input_text_translation"]
+                ):
+                    logger.warning(
+                        f"Translation is too short for sample {data_index}. Keeping the original translation."
+                    )
+                    translated_input_text = sample["input_text_translation"]
+
+                # Create a translated sample with the generated text.
+                translated_sample = {
+                    "id": sample["id"],
+                    "category": sample["category"],
+                    "input_text": sample["input_text"],
+                    "input_text_translation": translated_input_text,
+                    "choices": sample["choices"],
+                    "choice_translations": translated_choices,
+                    "label": sample["label"],
+                }
+
+                # Convert the translated sample to a JSON string.
+                translated_sample_str = json.dumps(
+                    translated_sample,
+                    ensure_ascii=False,
+                )
+
+                # Write the translated sample to the output file.
+                f_out.write(f"{translated_sample_str}\n".encode("utf-8"))
+
+                # Increment the data index.
+                data_index += 1
+
+
+def main():
+    """
+    Translate a dataset from a source language to a target language.
+    """
+
+    # Parse the command-line arguments.
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--model_name",
+        type=str,
+        default="Unbabel/TowerInstruct-7B-v0.2",
+        help="The name of the model to load as displayed on the Hugging Face model hub.",
+    )
+    parser.add_argument(
+        "--device_map",
+        type=str,
+        default="auto",
+        help="The device to use for the model.",
+    )
+    parser.add_argument(
+        "--source_language",
+        type=str,
+        default="English",
+        help="The source language of the dataset.",
+    )
+    parser.add_argument(
+        "--target_language",
+        type=str,
+        required=True,
+        help="The target language to translate the dataset to.",
+    )
+    parser.add_argument(
+        "--dataset_path",
+        type=str,
+        default="data/translations/it/piqa.train.json",
+        help="The path to the dataset to load.",
+    )
+    parser.add_argument(
+        "--output_path",
+        type=str,
+        required=True,
+        help="The path to save the corrected dataset to.",
+    )
+    parser.add_argument(
+        "--batch_size",
+        type=int,
+        default=1,
+        help="The batch size to use for translation.",
+    )
+    parser.add_argument(
+        "--max_new_tokens",
+        type=int,
+        default=512,
+        help="The maximum number of new tokens to generate.",
+    )
+    parser.add_argument(
+        "--beam_size",
+        type=int,
+        default=1,
+        help="The number of beams to use for beam search.",
+    )
+    parser.add_argument(
+        "--length_penalty",
+        type=float,
+        default=1.0,
+        help="The length penalty to use for beam search.",
+    )
+    parser.add_argument(
+        "--num_return_sequences",
+        type=int,
+        default=1,
+        help="The number of sequences to return for each input.",
+    )
+    parser.add_argument(
+        "--do_sample",
+        action="store_true",
+        help="Whether to use sampling for generation.",
+    )
+    parser.add_argument(
+        "--early_stopping",
+        action="store_true",
+        help="Whether to use early stopping for generation.",
+    )
+    parser.add_argument(
+        "--limit_samples",
+        type=int,
+        default=None,
+        help="The number of samples to limit the dataset to.",
+    )
+    args = parser.parse_args()
+
+    # Load the model.
+    pipe = load_model(args.model_name, device_map=args.device_map)
+
+    # Load the dataset.
+    dataset = load_dataset(args.dataset_path)
+
+    # Limit the dataset to a specific number of samples if the limit_samples flag is set.
+    if args.limit_samples:
+        dataset = dataset.select(range(args.limit_samples))
+
+    # Translate the dataset.
+    correct_dataset(
+        pipe,
+        dataset,
+        args.source_language,
+        args.target_language,
+        args.output_path,
+        args.batch_size,
+        args.max_new_tokens,
+        args.beam_size,
+        args.length_penalty,
+        args.num_return_sequences,
+        args.do_sample,
+        args.early_stopping,
+    )
+
+
+if __name__ == "__main__":
+    main()
