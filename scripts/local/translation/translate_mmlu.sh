@@ -19,7 +19,7 @@ for SPLIT in "${SPLITS[@]}"; do
     PYTHONPATH=. python src/translation/translate_mmlu.py \
         --source_language ${SRC_LANG} \
         --target_language ${TGT_LANG} \
-        --output_path data/translations/it/mmlu.${SPLIT}.json \
+        --output_path data/translations/tower/it/mmlu.${SPLIT}.json \
         --model_name ${MODEL_NAME} \
         --device_map ${DEVICE} \
         --dataset_name ${DATASET_NAME} \

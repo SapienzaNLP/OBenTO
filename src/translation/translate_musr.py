@@ -17,7 +17,6 @@ Arguments:
     --num_return_sequences: The number of sequences to return for each input.
     --do_sample: Whether to use sampling for generation.
     --early_stopping: Whether to use early stopping for generation.
-    --keep_tmp_files: Whether to keep temporary files with all the translations.
     --limit_samples: The number of samples to limit the dataset to.
 
 Example usage:
@@ -446,7 +445,6 @@ def merge_translations(input_path: str, output_path: str): # TODO: check this
             # Create a merged sample with the translations.
             output_data = {
                 "id": data["id"],
-                "category": data["category"],
                 "narrative": data["narrative"],
                 "question": data["question"],
                 "choices": data["choices"],
@@ -598,14 +596,13 @@ def main():
         args.num_return_sequences,
         args.do_sample,
         args.early_stopping,
-        TERMINALS[args.model_name],
-        SEPARATORS[args.model_name]
+        SEPARATORS[args.model_name],
+        TERMINALS[args.model_name]
     )
 
     # Process the translated dataset and write the merged translations to the output path.
     merge_translations(temp_output_path, args.output_path)
 
-    # Remove the temporary output file if the keep_tmp_files flag is not set.
     logger.info(f"Removing temporary file: {temp_output_path}")
     os.remove(temp_output_path)
 

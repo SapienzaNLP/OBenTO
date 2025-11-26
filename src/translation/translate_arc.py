@@ -583,9 +583,9 @@ def main():
         args.num_return_sequences,
         args.do_sample,
         args.early_stopping,
-        TERMINALS[args.model_name],
-        SEPARATORS[args.model_name]
-    )
+        SEPARATORS[args.model_name],
+        TERMINALS[args.model_name]
+)
 
     # Process the translated dataset and write the merged translations to the output path.
     merge_translations(temp_output_path, args.output_path)

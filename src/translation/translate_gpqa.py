@@ -19,7 +19,6 @@ Arguments:
     --num_return_sequences: The number of sequences to return for each input.
     --do_sample: Whether to use sampling for generation.
     --early_stopping: Whether to use early stopping for generation.
-    --keep_tmp_files: Whether to keep temporary files with all the translations.
     --limit_samples: The number of samples to limit the dataset to.
 
 Example usage:
@@ -503,11 +502,6 @@ def main():
         help="Whether to use early stopping for generation.",
     )
     parser.add_argument(
-        "--keep_tmp_files",
-        action="store_true",
-        help="Whether to keep temporary files with all the translations.",
-    )
-    parser.add_argument(
         "--limit_samples",
         type=int,
         default=None,
@@ -546,17 +540,15 @@ def main():
         args.num_return_sequences,
         args.do_sample,
         args.early_stopping,
-        TERMINALS[args.model_name],
-        SEPARATORS[args.model_name]
+        SEPARATORS[args.model_name],
+        TERMINALS[args.model_name]
     )
 
     # Process the translated dataset and write the merged translations to the output path.
     merge_translations(temp_output_path, args.output_path)
 
-    # Remove the temporary output file if the keep_tmp_files flag is not set.
-    if not args.keep_tmp_files:
-        logger.info(f"Removing temporary file: {temp_output_path}")
-        os.remove(temp_output_path)
+    logger.info(f"Removing temporary file: {temp_output_path}")
+    os.remove(temp_output_path)
 
 
 if __name__ == "__main__":
