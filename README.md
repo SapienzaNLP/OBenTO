@@ -124,7 +124,7 @@ The following scripts are available to translate the datasets from English to It
 For more details about the parameters, check the scripts.
 
 ## Publication and citation
-If you use this benchmark or part of it, consider to cite us:
+If you use this library or part of it, consider to cite us:
 
 ```bibtex
 @inproceedings{moroni-etal-2024-towards,
