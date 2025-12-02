@@ -123,6 +123,31 @@ The following scripts are available to translate the datasets from English to It
 
 For more details about the parameters, check the scripts.
 
+## Publication and citation
+If you use this benchmark or part of it, consider to cite us:
+
+```bibtex
+@inproceedings{moroni-etal-2024-towards,
+    title = "Towards a More Comprehensive Evaluation for {I}talian {LLM}s",
+    author = "Moroni, Luca  and
+      Conia, Simone  and
+      Martelli, Federico  and
+      Navigli, Roberto",
+    editor = "Dell'Orletta, Felice  and
+      Lenci, Alessandro  and
+      Montemagni, Simonetta  and
+      Sprugnoli, Rachele",
+    booktitle = "Proceedings of the 10th Italian Conference on Computational Linguistics (CLiC-it 2024)",
+    month = dec,
+    year = "2024",
+    address = "Pisa, Italy",
+    publisher = "CEUR Workshop Proceedings",
+    url = "https://aclanthology.org/2024.clicit-1.67/",
+    pages = "584--599",
+    ISBN = "979-12-210-7060-6",
+}
+```
+
 ## License
 This repository is licensed under the MIT License. See the [LICENSE](LICENSE.txt) file for more information.
 
