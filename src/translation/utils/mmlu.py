@@ -63,7 +63,7 @@ PROMPTS = {
 
 ITALIAN_REGEXES = {
     "question": r"[Dd]omand[ae]: (.+?) ?[Rr]ispost[ae]: (.+)",
-    "text_completion": r"(.+?)\.\.\. (.+)",
+    "text_completion": r"(.+)\.\.\. (.+)",
     "fill_in_the_blank": [r"``(.+?)''", r"\"(.+?)\"", r"“(.+?)”"],
     "unknown": r"[Dd]omand[ae]: (.+?) ?[Rr]ispost[ae]: (.+)",
 }
